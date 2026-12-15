@@ -146,3 +146,21 @@ export const IconImage = (p: P) => (
     <path d="M20.5 16l-5-5-8 8.5" />
   </svg>
 );
+export const IconMinus = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M5 12h14" />
+  </svg>
+);
+export const IconRotate = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" />
+    <path d="M19.5 4.5v4.2h-4.2" />
+  </svg>
+);
+/** Crop marks: "frame this photo". */
+export const IconCrop = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M7 3v14h14" />
+    <path d="M3 7h14v14" />
+  </svg>
+);

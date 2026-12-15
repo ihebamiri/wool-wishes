@@ -93,6 +93,10 @@ export const localStore: Store = {
     return blobToDataUrl(blob);
   },
 
+  async removeImages() {
+    // demo photos live inside the product data itself, nothing else to clean up
+  },
+
   async placeOrder(input) {
     await wait(400);
     if (!input.items.length) throw new StoreError('Your basket is empty.');

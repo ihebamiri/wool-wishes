@@ -79,6 +79,11 @@ export function createSupabaseStore(url: string, key: string): Store {
       return sb.storage.from(bucket).getPublicUrl(path).data.publicUrl;
     },
 
+    async removeImages(urls) {
+      const paths = urls.map((u) => pathFromPublicUrl(BUCKETS.products, u)).filter((p): p is string => !!p);
+      if (paths.length) await sb.storage.from(BUCKETS.products).remove(paths);
+    },
+
     async placeOrder(input) {
       const { data, error } = await sb.rpc('place_order', { p_order: input });
       fail(error, 'Could not place the order');

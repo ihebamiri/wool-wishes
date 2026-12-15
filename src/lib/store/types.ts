@@ -24,6 +24,8 @@ export interface Store {
   saveProduct(input: ProductInput): Promise<Product>;
   deleteProduct(id: string): Promise<void>;
   uploadImage(file: File, folder: 'products' | 'inspiration'): Promise<string>;
+  /** Deletes product photos that no product uses any more (replaced, removed or never saved). */
+  removeImages(urls: string[]): Promise<void>;
 
   // orders
   placeOrder(input: OrderInput): Promise<{ code: string }>;

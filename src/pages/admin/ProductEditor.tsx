@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ProductArt } from '../../art/ProductArt';
 import { Loader, Window } from '../../components/Bits';
-import { IconClose, IconLeft, IconUpload } from '../../components/Icons';
+import { IconClose, IconCrop, IconLeft, IconUpload } from '../../components/Icons';
+import { PhotoFramer, photoBlob, type Framing } from '../../components/PhotoFramer';
 import { ProductCard } from '../../components/ProductCard';
 import { slugify } from '../../lib/format';
 import { CATEGORIES, YARN_COLORS } from '../../lib/shop';
@@ -13,6 +14,11 @@ import { AdminHead, ConfirmButton } from './AdminLayout';
 import { toInput } from './Products';
 
 const ARTS: ArtKey[] = ['bag', 'granny-bag', 'cherry', 'bunny', 'daisy', 'bow', 'moon-star', 'sunflower', 'top', 'heart-blanket', 'bookmark', 'yarn'];
+
+/** Photos waiting to be framed: new ones picked from the device, or one already added being re-framed. */
+type FrameJob =
+  | { kind: 'new'; files: File[]; at: number }
+  | { kind: 'again'; url: string; source: Blob; initial?: Framing };
 
 const EMPTY: ProductInput = {
   name: '',
@@ -40,7 +46,16 @@ export default function ProductEditor() {
   const [uploading, setUploading] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<string>(new Date().toISOString());
+  const [job, setJob] = useState<FrameJob | null>(null);
+  const [replacing, setReplacing] = useState<string[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
+  // the untouched photo behind each framed upload, so re-framing in this visit starts from the full picture
+  const originals = useRef(new Map<string, { source: Blob; framing: Framing }>());
+  // photos saved with the product, and photos uploaded during this visit: whatever ends up unused gets deleted
+  const savedImages = useRef<string[]>([]);
+  const newUploads = useRef(new Set<string>());
+  // uploads run one after another, so photos keep the order they were framed in
+  const queue = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     if (isNew) return;
@@ -49,9 +64,21 @@ export default function ProductEditor() {
       if (found) {
         setP(toInput(found));
         setCreated(found.created_at);
+        savedImages.current = found.images;
       } else setError('Product not found');
     });
   }, [id, isNew]);
+
+  // leaving without saving: photos uploaded for nothing are removed again
+  useEffect(() => {
+    const uploads = newUploads.current;
+    return () => {
+      if (uploads.size) void store.removeImages([...uploads]).catch(() => {});
+      uploads.clear();
+    };
+  }, []);
+
+  const closeFramer = useCallback(() => setJob(null), []);
 
   if (error && !p) return <p className="alert">{error}</p>;
   if (!p) return <Loader />;
@@ -64,18 +91,66 @@ export default function ProductEditor() {
 
   const toggleColor = (c: string) => set('colors', p.colors.includes(c) ? p.colors.filter((x) => x !== c) : [...p.colors, c]);
 
-  const upload = async (files: FileList | null) => {
+  const pick = (files: FileList | null) => {
     if (!files?.length) return;
-    const list = Array.from(files).slice(0, 8);
-    setUploading(list.length);
-    for (const f of list) {
+    setJob({ kind: 'new', files: Array.from(files).slice(0, 8), at: 0 });
+  };
+
+  /** Uploads a framed photo in the background (one at a time) and hands back its address. */
+  const send = (photo: File, original: Blob, framing: Framing, done: (url: string) => void, always: () => void) => {
+    queue.current = queue.current.then(async () => {
       try {
-        const url = await store.uploadImage(f, 'products');
-        setP((cur) => (cur ? { ...cur, images: [...cur.images, url] } : cur));
+        const url = await store.uploadImage(photo, 'products');
+        newUploads.current.add(url);
+        originals.current.set(url, { source: original, framing });
+        done(url);
       } catch (e) {
         toast(e instanceof Error ? e.message : 'Upload failed', 'bad');
+      } finally {
+        always();
       }
-      setUploading((n) => n - 1);
+    });
+  };
+
+  const framed = (photo: File, framing: Framing) => {
+    if (!job) return;
+    if (job.kind === 'new') {
+      setUploading((n) => n + 1);
+      send(
+        photo,
+        job.files[job.at],
+        framing,
+        (url) => setP((cur) => (cur ? { ...cur, images: [...cur.images, url] } : cur)),
+        () => setUploading((n) => n - 1),
+      );
+      nextPhoto();
+    } else {
+      const old = job.url;
+      setReplacing((r) => [...r, old]);
+      send(
+        photo,
+        job.source,
+        framing,
+        (url) => setP((cur) => (cur ? { ...cur, images: cur.images.map((x) => (x === old ? url : x)) } : cur)),
+        () => setReplacing((r) => r.filter((x) => x !== old)),
+      );
+      setJob(null);
+    }
+  };
+
+  const nextPhoto = () =>
+    setJob((j) => (j?.kind === 'new' && j.at + 1 < j.files.length ? { ...j, at: j.at + 1 } : null));
+
+  const frameAgain = async (url: string) => {
+    const known = originals.current.get(url);
+    if (known) {
+      setJob({ kind: 'again', url, source: known.source, initial: known.framing });
+      return;
+    }
+    try {
+      setJob({ kind: 'again', url, source: await photoBlob(url) });
+    } catch {
+      toast("Couldn't open this photo to frame it. You can remove it and add it again.", 'bad');
     }
   };
 
@@ -97,6 +172,12 @@ export default function ProductEditor() {
     setSaving(true);
     try {
       const saved = await store.saveProduct({ ...p, id: isNew ? undefined : id });
+      // photos that were replaced or removed are no longer used anywhere: free the space
+      const kept = new Set(p.images);
+      const unused = [...new Set([...savedImages.current, ...newUploads.current])].filter((u) => !kept.has(u));
+      if (unused.length) void store.removeImages(unused).catch(() => {});
+      savedImages.current = p.images;
+      newUploads.current.clear();
       toast(isNew ? 'New creation added ✿' : 'Saved!');
       navigate(isNew ? `/admin/products/${saved.id}` : '/admin/products', { replace: isNew });
     } catch (err) {
@@ -184,13 +265,22 @@ export default function ProductEditor() {
 
           <Window title="photos/" tone="pink">
             <p className="field__hint" style={{ marginBottom: 12 }}>
-              The first photo is the cover. Photos are shrunk automatically so the site stays fast.
+              The first photo is the cover. Photos show as squares in the shop, so you frame each one as you add it. The{' '}
+              <IconCrop width={14} style={{ display: 'inline-block', verticalAlign: '-2px' }} /> button on a photo frames it again.
             </p>
             <div className="photos">
               {p.images.map((src, i) => (
                 <div key={src.slice(-40) + i} className="photo">
                   <img src={src} alt={`Photo ${i + 1}`} />
                   {i === 0 && <span className="badge badge--butter photo__cover">cover</span>}
+                  <button type="button" className="photo__frame" onClick={() => void frameAgain(src)} disabled={replacing.includes(src)} aria-label="Frame this photo again" title="Frame again">
+                    <IconCrop width={15} />
+                  </button>
+                  {replacing.includes(src) && (
+                    <div className="photo__busy">
+                      <Loader text="" />
+                    </div>
+                  )}
                   <div className="photo__tools">
                     <button type="button" onClick={() => moveImage(i, -1)} disabled={i === 0} aria-label="Move left">
                       ←
@@ -221,10 +311,21 @@ export default function ProductEditor() {
               multiple
               hidden
               onChange={(e) => {
-                void upload(e.target.files);
+                pick(e.target.files);
                 e.target.value = '';
               }}
             />
+            {job && (
+              <PhotoFramer
+                key={job.kind === 'new' ? 'new' : `again-${job.url}`}
+                source={job.kind === 'new' ? job.files[job.at] : job.source}
+                initial={job.kind === 'again' ? job.initial : undefined}
+                step={job.kind === 'new' ? { index: job.at + 1, total: job.files.length } : undefined}
+                onConfirm={framed}
+                onSkip={nextPhoto}
+                onClose={closeFramer}
+              />
+            )}
 
             {p.images.length === 0 && (
               <div className="field" style={{ marginTop: 18 }}>
@@ -308,8 +409,8 @@ export default function ProductEditor() {
               </label>
             </div>
             {error && <p className="alert">{error}</p>}
-            <button className="btn btn--ink btn--block" disabled={saving || uploading > 0}>
-              {saving ? 'Saving…' : uploading > 0 ? 'Uploading photos…' : isNew ? 'Add product' : 'Save changes'}
+            <button className="btn btn--ink btn--block" disabled={saving || uploading > 0 || replacing.length > 0}>
+              {saving ? 'Saving…' : uploading > 0 || replacing.length > 0 ? 'Uploading photos…' : isNew ? 'Add product' : 'Save changes'}
             </button>
             {!isNew && (
               <div style={{ display: 'flex', justifyContent: 'center' }}>

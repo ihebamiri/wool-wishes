@@ -28,7 +28,7 @@ Instagram: [@wool___wishes](https://www.instagram.com/wool___wishes/)
 - Overview of new orders, pieces to crochet, this month's total and items running low
 - Orders: call or WhatsApp the customer in one tap, then move the order along
   (new → confirmed → crocheting → ready → delivered) with private notes
-- Products: add, edit, hide or feature pieces, set stock or "made to order", upload photos
+- Products: add, edit, hide or feature pieces, set stock or "made to order", upload photos and frame them (drag, pinch to zoom, rotate, or show the whole photo)
   (shrunk automatically so the site stays fast)
 - Wishes: the custom requests inbox, with the customers' inspiration photos
 
